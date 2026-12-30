@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Кар’єрний покер</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#163d4a;color:#f4f7f5;font:16px/1.45 Verdana,sans-serif}
+main{max-width:900px;margin:auto;padding:16px}h1{font:700 2.2rem Georgia,serif;margin:8px 0 16px}
+input,select,button{font:inherit;padding:10px 14px;border-radius:6px;border:0;margin:4px 4px 4px 0}
+button{background:#f2b84b;color:#1b2326;font-weight:700;cursor:pointer}button:disabled{opacity:.4;cursor:default}
+.seats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.seat{padding:8px;border:2px solid #49707b;border-radius:8px;font-size:.85rem}.turn{border-color:#f2b84b;background:#27545f}
+.table{min-height:170px;margin:12px 0;border-radius:90px;background:#1f6b57;border:8px solid #6b4a32;display:grid;place-content:center;justify-items:center;text-align:center;padding:10px}
+.hand{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.card{width:52px;height:76px;margin:0 2px;padding:0;border-radius:8px;background:#fffdf6;color:#1b2326;font:700 1.5rem Georgia,serif;display:inline-grid;place-items:center}
+.sel{transform:translateY(-10px);outline:3px solid #f2b84b}
+.box{background:#fffdf6;color:#1b2326;border-radius:10px;padding:14px;margin:12px 0}
+.move{animation:in .6s both}@keyframes in{from{opacity:0;transform:translateX(-40px)}}
+.log{font-size:.8rem;color:#b9d0d3}#err{color:#ffc9b8}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style></head><body><main><h1>Кар’єрний покер</h1><p id="err" role="alert"></p><div id="app"></div></main>
+<script>
+const app = document.getElementById('app'), err = document.getElementById('err');
+let S, sel = new Set(), auth = null, source, lastHand = '', shown = '';
+try { auth = JSON.parse(sessionStorage.getItem('cp')); } catch {}
+const invite = new URLSearchParams(location.search).get('room') || '';
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const card = c => c || '★';
+
+async function send(body) {
+  try {
+    const r = await (await fetch('/api', { method: 'POST', body: JSON.stringify({ ...auth, ...body }) })).json();
+    err.textContent = r.error || '';
+    if (r.token) { auth = r; try { sessionStorage.setItem('cp', JSON.stringify(r)); } catch {} listen(); }
+  } catch { err.textContent = 'Немає зв’язку із сервером. Спробуйте ще раз.'; }
+}
+function listen() {
+  source?.close();
+  source = new EventSource(`/events?code=${auth.code}&token=${auth.token}`);
+  source.onmessage = e => {
+    S = JSON.parse(e.data);
+    const h = S.round + ':' + S.hand.join();
+    if (h !== lastHand) { sel.clear(); lastHand = h; }
+    render();
+  };
+  source.onerror = () => { if (source.readyState === 2) leave(); };
+}
+function leave() { try { sessionStorage.removeItem('cp'); } catch {} source?.close(); auth = S = null; home(); }
+function home() {
+  app.innerHTML = `<input id="name" placeholder="Ваше ім’я" maxlength="16"><br>
+  <button onclick="send({type:'create',name:val('name')})">Створити кімнату</button><br>
+  <input id="code" placeholder="Код кімнати" value="${esc(invite)}"><button onclick="send({type:'join',name:val('name'),code:val('code').trim()})">Приєднатися</button>`;
+}
+const val = id => document.getElementById(id).value;
+function valid() {
+  const c = [...sel].map(i => S.hand[i]), nums = c.filter(x => x), t = S.table;
+  if (!c.length || nums.some(x => x !== nums[0])) return false;
+  const r = nums[0] || 14;
+  return !t || (c.length === t.cards.length && (r > t.rank || (r === 14 && t.rank === 14)));
+}
+function pick(i) { sel.has(i) ? sel.delete(i) : sel.add(i); render(); }
+function render() {
+  if (S.phase === 'lobby') {
+    const link = location.origin + '/?room=' + S.code;
+    app.innerHTML = `<p>Код кімнати: <b>${S.code}</b><br>Надішліть друзям посилання: ${esc(link)}</p>
+    <p>${S.players.map(p => esc(p.name)).join(', ')}</p>` + (S.host ? `
+    <label>Гравців разом з ботами <select id="total">${[4,5,6,7,8].map(n => `<option>${n}</option>`).join('')}</select></label><br>
+    <label>Кінець гри <select id="mode"><option value="rounds">після N роздач</option><option value="time">через N хвилин</option><option value="streak">Бос N разів поспіль</option></select></label>
+    <label>N <input id="value" type="number" value="5" min="1" max="120"></label><br>
+    <button onclick="send({type:'start',total:val('total'),mode:val('mode'),value:val('value')})">Почати гру</button>` : '<p>Чекаємо, поки господар почне гру.</p>');
+    return;
+  }
+  const mine = S.phase === 'play' && S.turn === S.you;
+  const seats = S.players.map((p, i) => `<div class="seat ${S.phase === 'play' && i === S.turn ? 'turn' : ''}">
+    <b>${esc(p.name)}</b>${i === S.you ? ' (ви)' : ''}${p.online ? '' : ' (не в мережі)'}<br>${p.role || 'ще без посади'}<br>
+    ${p.place ? 'вийшов ' + p.place + '-м' : 'карт: ' + p.count}, очок: ${p.score}</div>`).join('');
+  let mid = '';
+  if (S.phase === 'exchange') {
+    const n = S.note;
+    mid = `<div class="box move"><b>Обмін картами</b><p>${n ? `Ви віддали: ${n.gave.map(card).join(', ')}. Отримали: ${n.got.map(card).join(', ')}. Партнер: ${esc(n.other)}.` : 'Ви в цьому раунді не обмінюєтесь.'}</p>Гра продовжиться за кілька секунд.</div>`;
+  } else if (S.phase === 'result' || S.phase === 'over') {
+    const list = [...S.players].sort((a, b) => S.phase === 'over' ? b.score - a.score : 0);
+    const anim = shown === S.phase + S.round ? '' : 'move';
+    shown = S.phase + S.round;
+    mid = `<div class="box"><b>${S.phase === 'over' ? 'Гру завершено' : 'Нові посади'}</b>${list.map((p, i) => `<div class="${anim}" style="animation-delay:${i * .25}s">${esc(p.name)}: ${p.role}, очок ${p.score}</div>`).join('')}
+    ${S.phase === 'result' && S.host ? `<button onclick="send({type:'next'})">Наступна роздача</button>` : ''}
+    ${S.phase === 'over' ? `<button onclick="leave()">Нова гра</button>` : ''}</div>`;
+  }
+  const t = S.table;
+  app.innerHTML = `<p>Роздача ${S.round}</p><div class="seats">${seats}</div>${mid}
+  <div class="table">${t ? `<div>${t.cards.map(c => `<span class="card">${card(c)}</span>`).join('')}</div><div>${esc(t.name)}, карт у сеті: ${t.cards.length}</div>` : 'Стіл порожній'}</div>
+  <b>${mine ? 'Ваш хід' : ''}</b>
+  <div class="hand">${S.hand.map((c, i) => `<button class="card ${sel.has(i) ? 'sel' : ''}" aria-pressed="${sel.has(i)}" onclick="pick(${i})">${card(c)}</button>`).join('')}</div>
+  <button ${mine && valid() ? '' : 'disabled'} onclick="send({type:'move',cards:[...sel].map(i=>S.hand[i])})">Зіграти</button>
+  <button ${mine && t ? '' : 'disabled'} onclick="send({type:'move',cards:[]})">Пас</button>
+  <div class="log">${S.log.map(esc).join('<br>')}</div>`;
+}
+auth ? listen() : home();
+</script></body></html>
